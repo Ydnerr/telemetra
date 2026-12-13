@@ -5,7 +5,13 @@ set -euo pipefail
 
 REPO_URL="${REPO_URL:-https://github.com/Ydnerr/telemetra.git}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/telemetra}"
-BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
+# Termux already has $PREFIX/bin on PATH; elsewhere use ~/.local/bin.
+if [ -n "${PREFIX:-}" ] && [ -d "$PREFIX/bin" ] && [ -w "$PREFIX/bin" ]; then
+  DEFAULT_BIN="$PREFIX/bin"
+else
+  DEFAULT_BIN="$HOME/.local/bin"
+fi
+BIN_DIR="${BIN_DIR:-$DEFAULT_BIN}"
 
 say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -63,8 +69,16 @@ chmod +x "$BIN_DIR/telemetra"
 say "Installed."
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
-  *) echo "Add this to your shell profile so the command is found:"
-     echo "  export PATH=\"$BIN_DIR:\$PATH\"" ;;
+  *)
+    LINE="export PATH=\"$BIN_DIR:\$PATH\""
+    for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+      if [ -f "$rc" ] || [ "$rc" = "$HOME/.bashrc" ]; then
+        grep -qxF "$LINE" "$rc" 2>/dev/null || echo "$LINE" >> "$rc"
+      fi
+    done
+    export PATH="$BIN_DIR:$PATH"
+    say "Added $BIN_DIR to PATH in your shell profile. Open a new terminal or run: source ~/.bashrc"
+    ;;
 esac
 cat <<MSG
 

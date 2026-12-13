@@ -61,12 +61,13 @@ def compute_cpu_delta(
     prev: dict[str, tuple[int, int]] | None,
     curr: dict[str, tuple[int, int]],
     fallback_proc_cpu: float = 0.0,
+    default_cores: int = 1,
 ) -> dict[str, Any]:
     core_keys = sorted(
         [k for k in curr if k != "cpu" and k.startswith("cpu")],
         key=lambda k: int(k[3:]),
     )
-    num_cores = max(1, len(core_keys))
+    num_cores = max(1, len(core_keys) or default_cores)
 
     if prev and "cpu" in prev and "cpu" in curr:
         d_busy = curr["cpu"][0] - prev["cpu"][0]
@@ -202,12 +203,18 @@ def collect_real_telemetry() -> dict[str, Any]:
     with open("/proc/meminfo", "r", encoding="utf-8") as f:
         mem = parse_meminfo(f.read())
 
-    with open("/proc/stat", "r", encoding="utf-8") as f:
-        curr_stat = parse_proc_stat(f.read())
+    # Android (non-proot) and some containers deny reads of /proc/stat.
+    try:
+        with open("/proc/stat", "r", encoding="utf-8") as f:
+            curr_stat = parse_proc_stat(f.read())
+    except OSError:
+        curr_stat = {}
 
     procs = read_live_processes(limit=15)
     fallback_cpu = sum(p["cpu"] for p in procs)
-    cpu = compute_cpu_delta(_PREV_PROC_STAT, curr_stat, fallback_proc_cpu=fallback_cpu)
+    cpu = compute_cpu_delta(
+        _PREV_PROC_STAT, curr_stat, fallback_proc_cpu=fallback_cpu, default_cores=os.cpu_count() or 1
+    )
     _PREV_PROC_STAT = curr_stat
 
     try:

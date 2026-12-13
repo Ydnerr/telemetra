@@ -2,6 +2,16 @@
 
 A lightweight, zero-dependency server monitoring dashboard that reads live telemetry straight from `/proc`. It runs on any Linux machine, and on Android through Termux or any proot-based distro. The backend is a single Python script and the frontend is plain HTML and CSS.
 
+## Preview
+
+![Telemetra desktop dashboard](docs/preview-desktop.png)
+
+<p align="center">
+  <img src="docs/preview-mobile.png" alt="Telemetra on mobile" width="320">
+</p>
+
+*Screenshots use sample data.*
+
 ## Features
 
 - **Live metrics:** CPU, RAM, swap, uptime and load average, refreshed every 1.2 seconds.
@@ -101,6 +111,7 @@ python3 -m unittest discover -s tests
 
 - **Blank or unstyled page:** hard refresh to bypass the browser cache.
 - **Install fails with "Python 3.10 or newer is required":** upgrade Python, or install a newer one through your package manager.
+- **Dashboard shows "SIM MODE" or every core has the same value:** the server could not read `/proc/stat` (common on native Android/Termux). Telemetra then falls back to per-process CPU, so all cores show the same share. For full per-core data, run it inside a proot distro or on a regular Linux machine.
 - **Some process or temperature values are zero:** the kernel or container may not expose them in `/proc` or `/sys`. This is common inside proot and containers.
 - **Port already in use:** start on another port, e.g. `telemetra 9000`.
 
