@@ -35,7 +35,7 @@ Then start it:
 telemetra
 ```
 
-Open <http://localhost:8080> in your browser.
+Open the link printed in the terminal (it looks like `http://127.0.0.1:8080/#token=...`). The token is generated fresh each run and is only used by your browser, so keep that link private.
 
 ### Safer: inspect before running
 
@@ -65,9 +65,11 @@ Set these environment variables before starting the server:
 
 | Variable | Default | Description |
 |---|---|---|
-| `TELEMETRA_TOKEN` | *(empty)* | Shared secret (16+ chars). When set, the API requires `Authorization: Bearer <token>`; the dashboard asks for it once per browser session. **Required** if `HOST` is not loopback. |
-| `DISABLE_PROCESS_CONTROL` | `0` | Set to `1` for a read-only dashboard: pause/resume/kill are disabled on the server and hidden in the UI. |
-| `ALLOWED_HOSTS` | *(empty)* | Comma-separated extra `Host` headers accepted in loopback mode, e.g. your tunnel hostname. |
+| `TELEMETRA_TOKEN` | *(random per run)* | Shared secret (16+ chars) required by the API as `Authorization: Bearer <token>`. If unset, a one-off token is generated at startup and printed as a login link. Set it to keep a fixed token. |
+| `TELEMETRA_NO_AUTH` | `0` | Set to `1` to run without any token (local use only; refused with `ALLOWED_HOSTS` or a non-loopback `HOST`). |
+| `DISABLE_PROCESS_CONTROL` | `0` | Set to `1` for a read-only dashboard: pause/resume/kill are rejected by the server and hidden in the UI. |
+| `ENABLE_PROCESS_CONTROL` | `0` | Process control is **off by default** when `ALLOWED_HOSTS` is set or `HOST` is not loopback. Set to `1` to turn it back on for remote use (not recommended). |
+| `ALLOWED_HOSTS` | *(empty)* | Comma-separated extra `Host` headers accepted in loopback mode, e.g. your tunnel hostname. Requires `HOST=127.0.0.1` and a token. |
 | `HOST` | `127.0.0.1` | Address to bind to. Use `0.0.0.0` to allow other devices (see Security). |
 
 The port is the first argument: `python3 server.py 9000`.
@@ -84,33 +86,35 @@ HOST=127.0.0.1 python3 server.py 9000
 |---|---|---|
 | GET | `/api/telemetry` | Full telemetry snapshot (CPU, memory, disk, processes, temperature). |
 | GET | `/api/health` | Health check. |
-| POST | `/api/process/signal` | Body: `{"pid": 123, "action": "stop" \| "cont" \| "term"}`. |
+| POST | `/api/process/signal` | Body: `{"pid": 123, "action": "stop" \| "cont" \| "term", "name": "optional"}`. `pid` must be an integer and `action` one of the three values; if `name` is given it must match the process (protects against PID reuse). |
 
-With `TELEMETRA_TOKEN` set, `/api/telemetry` and `/api/process/signal` require the bearer token (`/api/health` stays open for health checks). POST requests must use `Content-Type: application/json`.
+With a token (always, unless `TELEMETRA_NO_AUTH=1`), `/api/telemetry` and `/api/process/signal` require the bearer token (`/api/health` stays open for health checks). POST requests must use `Content-Type: application/json`.
 
 ## Security
 
 > **Telemetra can pause and terminate processes.** Treat it as a privileged tool.
 
-- By default it listens on **127.0.0.1 only**, so only the local machine can reach it.
-- Authentication is **optional** (`TELEMETRA_TOKEN`). The server refuses to listen on a non-loopback address unless a token is set. A token is a single shared secret over plain HTTP, so only use it on a trusted network or behind HTTPS (for example a tunnel or reverse proxy).
-- POST endpoints reject non-JSON requests, unexpected `Host` headers and bodies larger than 4 KB, which blocks cross-site requests from web pages and DNS rebinding.
+- **Token by default.** Every run generates a random token (or uses `TELEMETRA_TOKEN`), so other local programs cannot read telemetry or send signals without it. Tokens are compared in constant time and failed attempts are delayed.
+- It listens on **127.0.0.1 only** by default, and refuses to start on any other address without a token.
+- **Use HTTPS for anything beyond your own device.** A bearer token over plain HTTP can be sniffed and replayed. Put a tunnel or TLS reverse proxy in front, set `ALLOWED_HOSTS`, and rotate the token (just restart without `TELEMETRA_TOKEN`, or change it) now and then.
+- **Remote means read-only.** With `ALLOWED_HOSTS` set or a non-loopback `HOST`, pause/resume/kill are off unless you set `ENABLE_PROCESS_CONTROL=1`.
+- POST endpoints reject non-JSON requests, unexpected `Host` headers (normalized for case, ports, IPv6 and trailing dots) and bodies larger than 4 KB. This blocks cross-site requests and DNS rebinding.
 - Only `index.html` and `style.css` are served; other project files are not reachable over HTTP.
-- The process manager refuses to signal PID 1, itself, and a few protected process names (`init`, `sh`, `bash`, `libproot.so`).
+- The signal endpoint validates `pid` and `action` strictly, pins the process with a pidfd where the kernel supports it, and optionally checks the process name, so a recycled PID is not signalled by mistake. It refuses PID 1, the server itself and its parent, and protected names (shells, `init`/`systemd`, `sshd`, `dropbear`, `cloudflared`, `tailscaled`, `libproot.so`, and similar).
 - There is no shell access: the project has no terminal or command-execution endpoint.
-- For anything reachable from outside your device, also set `DISABLE_PROCESS_CONTROL=1` unless you really need remote kill/pause.
-- Run it as a normal user, not root, unless you need to manage other users' processes.
+- Run it as a normal user, not root. It prints a warning when started as root.
+- The installer is pinned to a tag, validates its inputs, and verifies `SHA256SUMS` before installing.
 
 ## Remote access with Cloudflare Tunnel
 
 A tunnel lets you open the dashboard from outside your network without port forwarding. **The tunnel is only a connection, not security**: a random URL is not access control. Combine three layers: Cloudflare Access (who may reach it), `TELEMETRA_TOKEN` (the origin checks too) and Telemetra bound to `127.0.0.1`.
 
-1. Start Telemetra locally with a token, read-only, and your public hostname allowed:
+1. Start Telemetra locally with a fixed token and your public hostname allowed. Tunnel mode is read-only by default:
 
    ```bash
    export TELEMETRA_TOKEN=$(python3 -c "import secrets; print(secrets.token_hex(24))")
    echo "$TELEMETRA_TOKEN"   # save it, you will type it in the browser once
-   DISABLE_PROCESS_CONTROL=1 ALLOWED_HOSTS=telemetra.example.com telemetra
+   ALLOWED_HOSTS=telemetra.example.com telemetra
    ```
 
 2. Create a named tunnel (needs a domain on Cloudflare):
@@ -164,7 +168,7 @@ scripts/tunnel.sh     Cloudflare tunnel runner with restart backoff
 After changing `server.py`, `telemetry.py`, `index.html` or `style.css`, refresh the checksums (a unit test fails if you forget):
 
 ```bash
-sha256sum server.py telemetry.py index.html style.css > SHA256SUMS
+sha256sum server.py telemetry.py index.html style.css scripts/tunnel.sh > SHA256SUMS
 git add . && git commit -m "Release v1.0.1"
 git tag v1.0.1 && git push origin main v1.0.1
 ```

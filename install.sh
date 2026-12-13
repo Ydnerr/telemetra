@@ -15,9 +15,17 @@ else
 fi
 BIN_DIR="${BIN_DIR:-$DEFAULT_BIN}"
 
+valid_ref()  { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]; }
+valid_path() { [[ "$1" = /* && "$1" != *[$'\n\r']* ]]; }
+
 say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
+
+valid_ref "$REF" || die "Invalid TELEMETRA_REF: $REF"
+case "$REPO_URL" in -*) die "Invalid REPO_URL";; esac
+valid_path "$INSTALL_DIR" || die "INSTALL_DIR must be an absolute path"
+valid_path "$BIN_DIR" || die "BIN_DIR must be an absolute path"
 
 SUDO=""
 if [ "$(id -u)" -ne 0 ] && have sudo; then SUDO="sudo"; fi
@@ -79,24 +87,24 @@ else
     git init -q "$INSTALL_DIR"
     git -C "$INSTALL_DIR" remote add origin "$REPO_URL"
   fi
-  git -C "$INSTALL_DIR" fetch -q --depth 1 origin "$REF"
+  git -C "$INSTALL_DIR" fetch -q --depth 1 origin -- "$REF"
   git -C "$INSTALL_DIR" checkout -q --force FETCH_HEAD
   say "Installed ref $REF at commit $(git -C "$INSTALL_DIR" rev-parse --short HEAD)"
   verify_checksums "$INSTALL_DIR" strict
 fi
 
 mkdir -p "$BIN_DIR"
-cat > "$BIN_DIR/telemetra" <<LAUNCHER
-#!/usr/bin/env bash
-exec python3 "$INSTALL_DIR/server.py" "\$@"
-LAUNCHER
+{
+  printf '#!/usr/bin/env bash\n'
+  printf 'exec python3 %q "$@"\n' "$INSTALL_DIR/server.py"
+} > "$BIN_DIR/telemetra"
 chmod +x "$BIN_DIR/telemetra"
 
 say "Installed."
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *)
-    LINE="export PATH=\"$BIN_DIR:\$PATH\""
+    LINE="$(printf 'export PATH=%q:"$PATH"' "$BIN_DIR")"
     # .profile covers login shells (ash/sh on Alpine, bash login); .bashrc/.zshrc cover interactive ones.
     for rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc"; do
       if [ -f "$rc" ] || [ "$rc" = "$HOME/.profile" ] || [ "$rc" = "$HOME/.bashrc" ]; then
@@ -111,5 +119,5 @@ cat <<MSG
 
 Start it with:   telemetra        (default port 8080)
 Custom port:     telemetra 9000
-Then open:       http://localhost:8080
+Then open the link it prints (it includes a one-off access token).
 MSG

@@ -385,6 +385,15 @@
 
     let processControl = true;
     let authPrompting = false;
+
+    // Accept a one-off login link like http://127.0.0.1:8080/#token=... (the hash never reaches the server).
+    (function () {
+      const m = location.hash.match(/^#token=([^&]+)/);
+      if (m) {
+        try { sessionStorage.setItem('telemetra_token', decodeURIComponent(m[1])); } catch (_) {}
+        history.replaceState(null, '', location.pathname + location.search);
+      }
+    })();
     async function apiFetch(url, opts = {}) {
       const build = () => {
         const t = sessionStorage.getItem('telemetra_token');
@@ -408,7 +417,7 @@
         const res = await apiFetch('/api/process/signal', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pid, action })
+          body: JSON.stringify({ pid, action, name: (latestData?.processes || []).find(p => p.pid === pid)?.name })
         });
         const out = await res.json();
         showToast(out.ok ? `${out.signal} sent to PID ${out.pid} (${out.comm})` : out.error);

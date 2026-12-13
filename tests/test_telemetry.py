@@ -234,5 +234,70 @@ class TestProcTelemetry(unittest.TestCase):
             srv.server_close()
 
 
+    def _post_signal(self, port, body):
+        req = urllib.request.Request(
+            f"http://localhost:{port}/api/process/signal",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status
+        except urllib.error.HTTPError as exc:
+            return exc.code
+
+    def test_normalize_host(self):
+        import server as s
+        self.assertEqual(s.normalize_host("LocalHost:8080"), "localhost")
+        self.assertEqual(s.normalize_host("localhost."), "localhost")
+        self.assertEqual(s.normalize_host("[::1]:8080"), "::1")
+        self.assertEqual(s.normalize_host("[::1]"), "::1")
+        self.assertEqual(s.normalize_host("Telemetra.Example.com."), "telemetra.example.com")
+        self.assertEqual(s.normalize_host(""), "")
+
+    def test_api_routing_ignores_query_string(self):
+        srv, port = self._serve()
+        try:
+            self.assertEqual(self._get(port, "/api/telemetry?x=1"), 200)
+            self.assertEqual(self._get(port, "/index.html/"), 404)
+            self.assertEqual(self._get(port, "/%2e%2e/server.py"), 404)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_tunnel_mode_requires_loopback_and_token(self):
+        import server as s
+        hosts = {"telemetra.example.com"}
+        self.assertIsNone(s.check_exposure("127.0.0.1", "x" * 16, hosts))
+        self.assertIn("requires a token", s.check_exposure("127.0.0.1", "", hosts))
+        self.assertIn("127.0.0.1", s.check_exposure("0.0.0.0", "x" * 16, hosts))
+
+    def test_signal_validation_and_pid_check(self):
+        import subprocess
+        import server as s
+        from unittest import mock
+        victim = subprocess.Popen(["sleep", "60"])
+        srv, port = self._serve()
+        try:
+            with mock.patch.object(s, "PROCESS_CONTROL", True):
+                pid = victim.pid
+                self.assertEqual(self._post_signal(port, {"pid": pid, "action": "explode"}), 400)
+                self.assertEqual(self._post_signal(port, {"pid": True, "action": "stop"}), 400)
+                self.assertEqual(self._post_signal(port, {"pid": str(pid), "action": "stop"}), 400)
+                self.assertEqual(self._post_signal(port, {"pid": 1, "action": "term"}), 403)
+                # Stale name (PID reuse) is rejected without signalling.
+                self.assertEqual(self._post_signal(port, {"pid": pid, "action": "stop", "name": "nginx"}), 409)
+                self.assertEqual(self._post_signal(port, {"pid": pid, "action": "stop", "name": "sleep"}), 200)
+                with open(f"/proc/{pid}/status") as f:
+                    self.assertIn("stopped", f.read())
+                self.assertEqual(self._post_signal(port, {"pid": pid, "action": "term", "name": "sleep"}), 200)
+        finally:
+            victim.kill()
+            victim.wait()
+            srv.shutdown()
+            srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3,8 +3,11 @@
 # Usage: scripts/tunnel.sh quick [port]        temporary random trycloudflare.com URL (testing only)
 #        scripts/tunnel.sh <tunnel-name>       named tunnel from ~/.cloudflared/config.yml
 set -u
+set -o pipefail
 MODE="${1:-quick}"
 PORT="${2:-8080}"
+[[ "$PORT" =~ ^[0-9]{1,5}$ ]] || { echo "Invalid port: $PORT" >&2; exit 1; }
+[[ "$MODE" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "Invalid tunnel name: $MODE" >&2; exit 1; }
 command -v cloudflared >/dev/null 2>&1 || { echo "cloudflared not found. See https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/" >&2; exit 1; }
 
 delay=2
