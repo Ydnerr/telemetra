@@ -24,7 +24,6 @@
           <button class="nav-item" data-tab="processes">Process Manager</button>
           <button class="nav-item" data-tab="analytics">CPU &amp; Memory</button>
           <button class="nav-item" data-tab="storage">Root &amp; ZRAM</button>
-          <button class="nav-item" data-tab="terminal">Terminal</button>
           <button class="nav-item" data-tab="config">Node Config</button>
         </nav>
       </div>
@@ -282,30 +281,6 @@
         </div>
       </div>
 
-      <!-- TAB 5: TERMINAL -->
-      <div id="tab-terminal" class="tab-view">
-        <div class="panel">
-          <div class="panel-head">
-            <span class="panel-title">Shell Terminal (/)</span>
-            <button id="clearTermBtn" class="action-btn">Clear</button>
-          </div>
-
-          <div class="quick-cmds">
-            <button class="action-btn quick-cmd" data-cmd="uname -a">uname -a</button>
-            <button class="action-btn quick-cmd" data-cmd="free -m">free -m</button>
-            <button class="action-btn quick-cmd" data-cmd="df -h /">df -h /</button>
-            <button class="action-btn quick-cmd" data-cmd="ls -la /">ls /</button>
-          </div>
-
-          <div id="termOutput" class="term-screen">[ready] Connected to /api/terminal/exec (shell). Run a command below.</div>
-
-          <form id="termForm" class="term-form">
-            <input id="termInput" class="term-input" type="text" placeholder="Ketik command Linux lalu tekan Enter (cth: uptime, ps aux)..." autocomplete="off" />
-            <button type="submit" class="promo-btn" style="width:auto;background:var(--purple);color:#fff;">Run</button>
-          </form>
-        </div>
-      </div>
-
       <!-- TAB 6: NODE CONFIG -->
       <div id="tab-config" class="tab-view">
         <div class="panel">
@@ -325,6 +300,8 @@
       </div>
     </main>
   </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script>
     let streaming = true;
@@ -368,7 +345,7 @@
       document.getElementById('procRows').innerHTML = filtered.slice(0, 5).map(p => `
         <tr>
           <td>${p.pid}</td>
-          <td><b>${p.name}</b></td>
+          <td><b>${esc(p.name)}</b></td>
           <td>${Number(p.cpu).toFixed(1)}%</td>
           <td>${p.mem} MB</td>
         </tr>
@@ -380,31 +357,64 @@
         return `
           <tr>
             <td>${p.pid}</td>
-            <td><b>${p.name}</b></td>
-            <td>${p.state || 'SLEEP'}</td>
+            <td><b>${esc(p.name)}</b></td>
+            <td>${esc(p.state || 'SLEEP')}</td>
             <td>${Number(p.cpu).toFixed(1)}%</td>
             <td>${p.mem} MB</td>
             <td class="act-cell">
-              <button class="action-btn" onclick="signalProc(${p.pid}, '${nextAction}')">${nextLabel}</button>
-              <button class="action-btn danger" onclick="signalProc(${p.pid}, 'term')">Kill</button>
+              ${processControl ? `<button class="action-btn" onclick="signalProc(${p.pid}, '${nextAction}')">${nextLabel}</button>
+              <button class="action-btn danger" onclick="signalProc(${p.pid}, 'term')">Kill</button>` : '<span style="color:var(--text-light)">read-only</span>'}
             </td>
           </tr>
         `;
       }).join('') || `<tr><td colspan="6" style="color:var(--text-muted)">No matching process</td></tr>`;
     }
 
+    function esc(v) {
+      return String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    let toastTimer;
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 3500);
+    }
+
+    let processControl = true;
+    let authPrompting = false;
+    async function apiFetch(url, opts = {}) {
+      const build = () => {
+        const t = sessionStorage.getItem('telemetra_token');
+        return { ...opts, headers: { ...(opts.headers || {}), ...(t ? { Authorization: `Bearer ${t}` } : {}) } };
+      };
+      let res = await fetch(url, build());
+      if (res.status === 401 && !authPrompting) {
+        authPrompting = true;
+        const t = window.prompt('Access token required:');
+        authPrompting = false;
+        if (t) {
+          sessionStorage.setItem('telemetra_token', t.trim());
+          res = await fetch(url, build());
+        }
+      }
+      return res;
+    }
+
     window.signalProc = async function(pid, action) {
       try {
-        const res = await fetch('/api/process/signal', {
+        const res = await apiFetch('/api/process/signal', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ pid, action })
         });
         const out = await res.json();
-        appendTerminal(out.ok ? `[signal] ${out.signal} -> PID ${out.pid} (${out.comm})\n` : `[blocked] ${out.error}\n`);
+        showToast(out.ok ? `${out.signal} sent to PID ${out.pid} (${out.comm})` : out.error);
         tick();
       } catch (err) {
-        appendTerminal(`[error] signal failed: ${err.message}\n`);
+        showToast(`Signal failed: ${err.message}`);
       }
     };
 
@@ -515,58 +525,20 @@
     async function tick() {
       if (!streaming) return;
       try {
-        const res = await fetch('/api/telemetry', { cache: 'no-store' });
+        const res = await apiFetch('/api/telemetry', { cache: 'no-store' });
+        if (res.status === 401) {
+          sessionStorage.removeItem('telemetra_token');
+          showToast('Invalid or missing access token. Reload to try again.');
+          streaming = false;
+          return;
+        }
         if (!res.ok) throw new Error('offline');
         const json = await res.json();
+        processControl = json.process_control !== false;
         renderData(json, true);
       } catch (_) {
         renderData(fallbackData(), false);
       }
-    }
-
-    function appendTerminal(text) {
-      const screen = document.getElementById('termOutput');
-      screen.textContent += text;
-      screen.scrollTop = screen.scrollHeight;
-    }
-
-    async function runCommand(cmd) {
-      const clean = cmd.trim();
-      if (!clean) return;
-      appendTerminal(`\nroot@telemetra:/# ${clean}\n`);
-      try {
-        const res = await fetch('/api/terminal/exec', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ cmd: clean })
-        });
-        const data = await res.json();
-        const rawOut = data.output ? (data.output.endsWith('\n') ? data.output : data.output + '\n') : '';
-        const formattedOut = clean.startsWith('df') ? formatDfTable(rawOut) : rawOut;
-        if (formattedOut) appendTerminal(formattedOut);
-        if (!data.ok && data.error) appendTerminal(`[error] ${data.error}\n`);
-      } catch (err) {
-        appendTerminal(`[error] ${err.message}\n`);
-      }
-    }
-
-    function formatDfTable(text) {
-      const lines = text.split('\n').filter(Boolean);
-      if (lines.length < 2) return text;
-      const rows = lines.map(line => {
-        const parts = line.trim().split(/\s+/);
-        if (parts.length >= 6) {
-          return [parts[0], parts[1], parts[2], parts[3], parts[4], parts.slice(5).join(' ')];
-        }
-        return parts;
-      });
-      const colCount = Math.max(...rows.map(r => r.length));
-      const widths = Array.from({ length: colCount }, (_, c) =>
-        Math.max(...rows.map(r => (r[c] || '').length))
-      );
-      return rows.map(r =>
-        r.map((cell, c) => (c === colCount - 1 ? cell : cell.padEnd(widths[c] + 2, ' '))).join('')
-      ).join('\n') + '\n';
     }
 
     document.getElementById('streamBtn').addEventListener('click', () => {
@@ -593,22 +565,6 @@
         if (activeView) activeView.classList.add('active');
         if (latestData) renderSubViews(latestData);
       });
-    });
-
-    document.getElementById('termForm').addEventListener('submit', e => {
-      e.preventDefault();
-      const input = document.getElementById('termInput');
-      const cmd = input.value;
-      input.value = '';
-      runCommand(cmd);
-    });
-
-    document.querySelectorAll('.quick-cmd').forEach(btn => {
-      btn.addEventListener('click', () => runCommand(btn.getAttribute('data-cmd') || ''));
-    });
-
-    document.getElementById('clearTermBtn').addEventListener('click', () => {
-      document.getElementById('termOutput').textContent = '[cleared]\n';
     });
 
     tick();

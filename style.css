@@ -394,27 +394,27 @@
   .action-btn:hover { background: rgba(84, 70, 229, 0.06); }
   .action-btn.danger { color: var(--coral); }
   .action-btn.danger:hover { background: var(--coral-soft); }
-  .quick-cmd { font-family: var(--font-mono); }
 
   .core-bars-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
   .core-box { background: var(--bg-soft); border-radius: 14px; padding: 12px 14px; font-size: 0.78rem; }
   .bar-track { height: 8px; border-radius: 99px; background: #e8ecf6; margin-top: 8px; overflow: hidden; }
   .bar-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--purple), var(--coral)); transition: width 0.4s ease; }
 
-  .term-screen {
-    background: #1d2035; color: #d5dbff; font-family: var(--font-mono); font-size: 0.76rem; line-height: 1.55;
-    padding: 16px; border-radius: 14px; min-height: 220px; max-height: 360px; overflow: auto; white-space: pre-wrap;
-  }
-  .term-form { display: flex; gap: 10px; margin-top: 12px; }
   :where(button, input):focus-visible { outline: 2px solid var(--purple); outline-offset: 2px; }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); opacity: 0;
+    background: #23273b; color: #fff; font-size: 0.8rem; font-weight: 600;
+    padding: 10px 16px; border-radius: 12px; box-shadow: var(--shadow-pop);
+    pointer-events: none; transition: opacity 0.2s ease, transform 0.2s ease; max-width: 90vw; z-index: 50;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
   /* ===== Mobile overflow fixes ===== */
   .app-shell { grid-template-columns: 235px minmax(0, 1fr); }
   .sidebar, .main-area, .tab-view, .panel, .kpi-card { min-width: 0; }
   .act-cell { white-space: nowrap; }
   .act-cell .action-btn + .action-btn { margin-left: 6px; }
-  .term-screen { white-space: pre; overflow: auto; }
-  .term-input { min-width: 0; }
 
   @media (max-width: 1060px) {
     .content-grid { grid-template-columns: 1fr; }
@@ -507,31 +507,7 @@
     .mini-table {
       min-width: 440px;
     }
-    .term-screen {
-      font-size: 0.62rem;
-      padding: 10px;
-    }
   }
 
-  .term-input {
-    flex: 1;
-    font-family: var(--font-mono);
-    font-size: 0.8rem;
-    padding: 10px 12px;
-    border-radius: 10px;
-    border: 1px solid #d7dcf0;
-    background: #ffffff;
-    color: var(--text-main);
-    outline: none;
-  }
 
-  .term-input:focus {
-    border-color: var(--purple);
-  }
 
-  .quick-cmds {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-bottom: 10px;
-  }

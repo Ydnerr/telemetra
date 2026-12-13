@@ -2,6 +2,7 @@ import json
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
 
 from telemetry import (
@@ -107,23 +108,127 @@ class TestProcTelemetry(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
-    def test_http_terminal_exec_endpoint_runs_safe_command(self):
+    def _serve(self):
         srv = create_server("localhost", 0)
-        port = srv.server_address[1]
-        t = threading.Thread(target=srv.serve_forever, daemon=True)
-        t.start()
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv, srv.server_address[1]
+
+    def test_terminal_endpoint_is_removed(self):
+        srv, port = self._serve()
         try:
             req = urllib.request.Request(
                 f"http://localhost:{port}/api/terminal/exec",
-                data=json.dumps({"cmd": "echo hello_telemetra"}).encode("utf-8"),
+                data=b'{"cmd": "id"}',
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                self.assertEqual(resp.status, 200)
-                body = json.loads(resp.read().decode("utf-8"))
-                self.assertTrue(body["ok"])
-                self.assertIn("hello_telemetra", body["output"])
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req, timeout=3)
+            self.assertEqual(ctx.exception.code, 404)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_only_dashboard_files_are_served(self):
+        srv, port = self._serve()
+        try:
+            for path, code in (("/", 200), ("/style.css", 200), ("/server.py", 404), ("/.git/config", 404), ("/tests/", 404)):
+                try:
+                    status = urllib.request.urlopen(f"http://localhost:{port}{path}", timeout=3).status
+                except urllib.error.HTTPError as exc:
+                    status = exc.code
+                self.assertEqual(status, code, path)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_oversized_post_is_rejected(self):
+        srv, port = self._serve()
+        try:
+            req = urllib.request.Request(
+                f"http://localhost:{port}/api/process/signal",
+                data=b"x" * 10000,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req, timeout=3)
+            self.assertEqual(ctx.exception.code, 413)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+    def test_sha256sums_are_current(self):
+        import hashlib
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent
+        lines = (root / "SHA256SUMS").read_text().splitlines()
+        self.assertTrue(lines)
+        for line in lines:
+            digest, name = line.split(None, 1)
+            actual = hashlib.sha256((root / name.strip().lstrip("*")).read_bytes()).hexdigest()
+            self.assertEqual(digest, actual, f"{name} changed; run: sha256sum server.py telemetry.py index.html style.css > SHA256SUMS")
+
+
+    def _get(self, port, path, headers=None):
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", path, headers=headers or {})
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        return resp.status
+
+    def test_check_exposure_rules(self):
+        import server as s
+        self.assertIsNone(s.check_exposure("127.0.0.1", ""))
+        self.assertIsNone(s.check_exposure("0.0.0.0", "x" * 16))
+        self.assertIn("Refusing", s.check_exposure("0.0.0.0", ""))
+        self.assertIn("at least", s.check_exposure("127.0.0.1", "short"))
+
+    def test_token_auth_protects_api(self):
+        import server as s
+        from unittest import mock
+        token = "t" * 20
+        with mock.patch.object(s, "AUTH_TOKEN", token):
+            srv, port = self._serve()
+            try:
+                self.assertEqual(self._get(port, "/api/telemetry"), 401)
+                self.assertEqual(self._get(port, "/api/telemetry", {"Authorization": "Bearer wrong"}), 401)
+                self.assertEqual(self._get(port, "/api/telemetry", {"Authorization": f"Bearer {token}"}), 200)
+                self.assertEqual(self._get(port, "/api/health"), 200)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_process_control_can_be_disabled(self):
+        import server as s
+        from unittest import mock
+        with mock.patch.object(s, "PROCESS_CONTROL", False):
+            srv, port = self._serve()
+            try:
+                req = urllib.request.Request(
+                    f"http://localhost:{port}/api/process/signal",
+                    data=b'{"pid": 99999, "action": "stop"}',
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req, timeout=3)
+                self.assertEqual(ctx.exception.code, 403)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_host_header_allowlist(self):
+        import server as s
+        from unittest import mock
+        srv, port = self._serve()
+        try:
+            self.assertEqual(self._get(port, "/api/telemetry", {"Host": "evil.example"}), 403)
+            with mock.patch.object(s, "EXTRA_HOSTS", {"telemetra.example.com"}):
+                self.assertEqual(self._get(port, "/api/telemetry", {"Host": "telemetra.example.com"}), 200)
         finally:
             srv.shutdown()
             srv.server_close()

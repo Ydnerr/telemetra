@@ -18,16 +18,15 @@ A lightweight, zero-dependency server monitoring dashboard that reads live telem
 - **Charts:** CPU and memory trend, and a memory breakdown donut.
 - **Process manager:** list processes, pause, resume or terminate them.
 - **Per-core CPU view,** SoC temperature and root filesystem usage.
-- **Built-in terminal** for running quick shell commands.
 - **Responsive UI** that works on phones and desktops.
 - **No dependencies:** Python standard library only, with no `pip install` and no build step.
 
 ## Quick install
 
-Run this one-liner. It installs Python and git if they are missing, downloads the project and adds a `telemetra` command:
+The installer is pinned to a release tag, so you always get the exact version you read, not whatever is on `main` today:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Ydnerr/telemetra/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Ydnerr/telemetra/v1.0.0/install.sh | bash
 ```
 
 Then start it:
@@ -38,7 +37,17 @@ telemetra
 
 Open <http://localhost:8080> in your browser.
 
-The installer supports `apt` (Debian, Ubuntu, proot distros), `pkg` (Termux), `apk`, `dnf` and `pacman`. If `~/.local/bin` is not on your `PATH`, the installer prints the line to add.
+### Safer: inspect before running
+
+Piping a script from the internet into a shell means trusting it blindly. If you prefer to read it first:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/Ydnerr/telemetra/v1.0.0/install.sh
+less install.sh
+bash install.sh
+```
+
+What the installer does: installs Python 3.10+ and git if missing, fetches the pinned tag, verifies the downloaded files against `SHA256SUMS` (it aborts on any mismatch), and adds a `telemetra` launcher to your `PATH`. It supports `apt`, `pkg` (Termux), `apk`, `dnf` and `pacman`. Set `TELEMETRA_REF=<tag|branch|commit>` to install a different version. Run it as a normal user when possible; it warns if you are root.
 
 ## Manual install
 
@@ -56,16 +65,17 @@ Set these environment variables before starting the server:
 
 | Variable | Default | Description |
 |---|---|---|
+| `TELEMETRA_TOKEN` | *(empty)* | Shared secret (16+ chars). When set, the API requires `Authorization: Bearer <token>`; the dashboard asks for it once per browser session. **Required** if `HOST` is not loopback. |
+| `DISABLE_PROCESS_CONTROL` | `0` | Set to `1` for a read-only dashboard: pause/resume/kill are disabled on the server and hidden in the UI. |
+| `ALLOWED_HOSTS` | *(empty)* | Comma-separated extra `Host` headers accepted in loopback mode, e.g. your tunnel hostname. |
 | `HOST` | `127.0.0.1` | Address to bind to. Use `0.0.0.0` to allow other devices (see Security). |
-| `TERMINAL_CWD` | `/` | Starting directory for the built-in terminal. |
-| `DISABLE_TERMINAL` | `0` | Set to `1` to disable the terminal endpoint. |
 
 The port is the first argument: `python3 server.py 9000`.
 
 Example:
 
 ```bash
-DISABLE_TERMINAL=1 TERMINAL_CWD=/home/me python3 server.py 9000
+HOST=127.0.0.1 python3 server.py 9000
 ```
 
 ## API
@@ -75,20 +85,66 @@ DISABLE_TERMINAL=1 TERMINAL_CWD=/home/me python3 server.py 9000
 | GET | `/api/telemetry` | Full telemetry snapshot (CPU, memory, disk, processes, temperature). |
 | GET | `/api/health` | Health check. |
 | POST | `/api/process/signal` | Body: `{"pid": 123, "action": "stop" \| "cont" \| "term"}`. |
-| POST | `/api/terminal/exec` | Body: `{"cmd": "uname -a"}`. Runs with an 8-second timeout. |
 
-POST requests must use `Content-Type: application/json`.
+With `TELEMETRA_TOKEN` set, `/api/telemetry` and `/api/process/signal` require the bearer token (`/api/health` stays open for health checks). POST requests must use `Content-Type: application/json`.
 
 ## Security
 
-> **This dashboard can run shell commands and send signals to processes.** Treat it like an open shell.
+> **Telemetra can pause and terminate processes.** Treat it as a privileged tool.
 
 - By default it listens on **127.0.0.1 only**, so only the local machine can reach it.
-- POST endpoints reject non-JSON requests and unexpected `Host` headers, which blocks cross-site requests from web pages and DNS rebinding.
-- There is **no authentication**. If you set `HOST=0.0.0.0`, anyone on your network can execute commands as the user running the server. Only do this on a network you fully trust, or put the server behind a reverse proxy with authentication.
-- Run it as a normal user, not root, unless you need to.
-- Set `DISABLE_TERMINAL=1` if you only need monitoring.
+- Authentication is **optional** (`TELEMETRA_TOKEN`). The server refuses to listen on a non-loopback address unless a token is set. A token is a single shared secret over plain HTTP, so only use it on a trusted network or behind HTTPS (for example a tunnel or reverse proxy).
+- POST endpoints reject non-JSON requests, unexpected `Host` headers and bodies larger than 4 KB, which blocks cross-site requests from web pages and DNS rebinding.
+- Only `index.html` and `style.css` are served; other project files are not reachable over HTTP.
 - The process manager refuses to signal PID 1, itself, and a few protected process names (`init`, `sh`, `bash`, `libproot.so`).
+- There is no shell access: the project has no terminal or command-execution endpoint.
+- For anything reachable from outside your device, also set `DISABLE_PROCESS_CONTROL=1` unless you really need remote kill/pause.
+- Run it as a normal user, not root, unless you need to manage other users' processes.
+
+## Remote access with Cloudflare Tunnel
+
+A tunnel lets you open the dashboard from outside your network without port forwarding. **The tunnel is only a connection, not security**: a random URL is not access control. Combine three layers: Cloudflare Access (who may reach it), `TELEMETRA_TOKEN` (the origin checks too) and Telemetra bound to `127.0.0.1`.
+
+1. Start Telemetra locally with a token, read-only, and your public hostname allowed:
+
+   ```bash
+   export TELEMETRA_TOKEN=$(python3 -c "import secrets; print(secrets.token_hex(24))")
+   echo "$TELEMETRA_TOKEN"   # save it, you will type it in the browser once
+   DISABLE_PROCESS_CONTROL=1 ALLOWED_HOSTS=telemetra.example.com telemetra
+   ```
+
+2. Create a named tunnel (needs a domain on Cloudflare):
+
+   ```bash
+   cloudflared tunnel login
+   cloudflared tunnel create telemetra
+   cloudflared tunnel route dns telemetra telemetra.example.com
+   ```
+
+   `~/.cloudflared/config.yml`:
+
+   ```yaml
+   tunnel: telemetra
+   credentials-file: /home/you/.cloudflared/<TUNNEL-ID>.json
+   ingress:
+     - hostname: telemetra.example.com
+       service: http://127.0.0.1:8080
+     - service: http_status:404
+   ```
+
+3. In the Cloudflare Zero Trust dashboard, add a **Self-hosted Access application** for `telemetra.example.com` with a policy that allows only your own email or identity.
+4. Keep the tunnel alive with automatic restarts and backoff:
+
+   ```bash
+   scripts/tunnel.sh telemetra
+   ```
+
+For a quick throwaway test, `scripts/tunnel.sh quick` gives a random `trycloudflare.com` URL. It is public, so still use a token, and add that hostname to `ALLOWED_HOSTS`.
+
+Notes:
+- Telemetra checks its own token but does **not** validate Cloudflare Access JWTs (that needs a crypto library, and this project has no dependencies). Access at the edge plus the token at the origin gives two independent layers.
+- Cloudflare proxies your traffic, so it can see it.
+- On Android, disable battery optimization for Termux, run `termux-wake-lock`, and consider Termux:Boot so Telemetra and the tunnel survive restarts. Android may still kill background processes.
 
 ## Project structure
 
@@ -98,8 +154,22 @@ style.css             Styles
 server.py             HTTP server and API
 telemetry.py          /proc parsing
 tests/                Unit tests
-install.sh            One-line installer
+install.sh            Pinned, checksum-verified installer
+SHA256SUMS            Hashes of the runtime files
+scripts/tunnel.sh     Cloudflare tunnel runner with restart backoff
 ```
+
+## Releasing (maintainers)
+
+After changing `server.py`, `telemetry.py`, `index.html` or `style.css`, refresh the checksums (a unit test fails if you forget):
+
+```bash
+sha256sum server.py telemetry.py index.html style.css > SHA256SUMS
+git add . && git commit -m "Release v1.0.1"
+git tag v1.0.1 && git push origin main v1.0.1
+```
+
+Then update the version in the install URLs and in `install.sh` (`REF`) to the new tag.
 
 ## Tests
 

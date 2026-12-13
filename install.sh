@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # One-line installer for Telemetra.
-#   curl -fsSL https://raw.githubusercontent.com/Ydnerr/telemetra/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/Ydnerr/telemetra/v1.0.0/install.sh | bash
 set -euo pipefail
 
 REPO_URL="${REPO_URL:-https://github.com/Ydnerr/telemetra.git}"
+# Pinned to a release tag by default. Override with TELEMETRA_REF=<tag|branch|commit>.
+REF="${TELEMETRA_REF:-v1.0.0}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/telemetra}"
 # Termux already has $PREFIX/bin on PATH; elsewhere use ~/.local/bin.
 if [ -n "${PREFIX:-}" ] && [ -d "$PREFIX/bin" ] && [ -w "$PREFIX/bin" ]; then
@@ -46,17 +48,41 @@ if [ -n "$missing" ]; then
 fi
 python_ok || die "Python 3.10 or newer is required."
 
+if [ "$(id -u)" -eq 0 ]; then
+  echo "warning: running as root. Telemetra can pause/kill processes; prefer a normal user." >&2
+fi
+
+verify_checksums() {
+  # $1 = directory, $2 = "strict" (abort on mismatch) or "warn"
+  have sha256sum || { echo "warning: sha256sum not found, skipping integrity check." >&2; return 0; }
+  [ -f "$1/SHA256SUMS" ] || { [ "$2" = strict ] && die "SHA256SUMS missing, refusing to install."; return 0; }
+  if (cd "$1" && sha256sum -c SHA256SUMS >/dev/null 2>&1); then
+    say "Integrity check passed (SHA256SUMS)."
+  elif [ "$2" = strict ]; then
+    die "Checksum mismatch. The downloaded files do not match SHA256SUMS; aborting."
+  else
+    echo "warning: local files differ from SHA256SUMS (modified checkout?)." >&2
+  fi
+}
+
 # Use the current checkout if the script is run from inside the repo.
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
 if [ -n "$SELF_DIR" ] && [ -f "$SELF_DIR/server.py" ]; then
   INSTALL_DIR="$SELF_DIR"
   say "Using existing checkout at $INSTALL_DIR"
-elif [ -d "$INSTALL_DIR/.git" ]; then
-  say "Updating $INSTALL_DIR"
-  git -C "$INSTALL_DIR" pull --ff-only
+  verify_checksums "$INSTALL_DIR" warn
 else
-  say "Cloning into $INSTALL_DIR"
-  git clone --depth 1 "$REPO_URL" "$INSTALL_DIR"
+  if [ -d "$INSTALL_DIR/.git" ]; then
+    say "Updating $INSTALL_DIR to $REF"
+  else
+    say "Cloning $REPO_URL into $INSTALL_DIR"
+    git init -q "$INSTALL_DIR"
+    git -C "$INSTALL_DIR" remote add origin "$REPO_URL"
+  fi
+  git -C "$INSTALL_DIR" fetch -q --depth 1 origin "$REF"
+  git -C "$INSTALL_DIR" checkout -q --force FETCH_HEAD
+  say "Installed ref $REF at commit $(git -C "$INSTALL_DIR" rev-parse --short HEAD)"
+  verify_checksums "$INSTALL_DIR" strict
 fi
 
 mkdir -p "$BIN_DIR"
@@ -71,13 +97,14 @@ case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *)
     LINE="export PATH=\"$BIN_DIR:\$PATH\""
-    for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
-      if [ -f "$rc" ] || [ "$rc" = "$HOME/.bashrc" ]; then
+    # .profile covers login shells (ash/sh on Alpine, bash login); .bashrc/.zshrc cover interactive ones.
+    for rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc"; do
+      if [ -f "$rc" ] || [ "$rc" = "$HOME/.profile" ] || [ "$rc" = "$HOME/.bashrc" ]; then
         grep -qxF "$LINE" "$rc" 2>/dev/null || echo "$LINE" >> "$rc"
       fi
     done
     export PATH="$BIN_DIR:$PATH"
-    say "Added $BIN_DIR to PATH in your shell profile. Open a new terminal or run: source ~/.bashrc"
+    say "Added $BIN_DIR to PATH in your shell profile. Open a new terminal, or run: . ~/.profile"
     ;;
 esac
 cat <<MSG
