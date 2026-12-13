@@ -5,7 +5,7 @@ set -euo pipefail
 
 REPO_URL="${REPO_URL:-https://github.com/Ydnerr/telemetra.git}"
 # Pinned to a release tag by default. Override with TELEMETRA_REF=<tag|branch|commit>.
-REF="${TELEMETRA_REF:-v1.0.0}"
+REF="${TELEMETRA_REF:-v1.1.0}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/telemetra}"
 # Termux already has $PREFIX/bin on PATH; elsewhere use ~/.local/bin.
 if [ -n "${PREFIX:-}" ] && [ -d "$PREFIX/bin" ] && [ -w "$PREFIX/bin" ]; then
